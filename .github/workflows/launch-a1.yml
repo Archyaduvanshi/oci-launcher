@@ -1,8 +1,11 @@
 name: Auto Launch Oracle Ampere A1
 
 on:
+  push:
+    branches:
+      - main
   schedule:
-    - cron: '7,22,37,52 * * * *'
+    - cron: '11,41 * * * *'
   workflow_dispatch:
 
 jobs:
@@ -16,25 +19,72 @@ jobs:
       OCI_CLI_REGION: ap-hyderabad-1
 
     steps:
-      - name: Prepare SSH key and shape config
+      - name: Install and verify OCI CLI
+        uses: oracle-actions/run-oci-cli-command@v1.3.2
+        with:
+          command: iam region list
+
+      - name: Try Launching Ampere A1
         run: |
+          set +e
+          export PATH="$HOME/.local/bin:$PATH"
           printf '%s\n' "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCVKSMx+2/u33gI1d0eGJTq6jp35dr6MryJF/VTtcvfVwSHfKmaFHh4uThrmh+L9AH26cAIWnE6rBjx+pRKYLA4IiDZHS9fPd03n4M5ptR9MvZ+kTNaUTT2MgiIK/67kculodkVFdJVfe4KMptmv24xVZhuydXNrKmdL54SlAnywNVb7YwzwIAeJADOQnk2bF6/4VqM1Q8gMVQqMMvdU+AB2LNMUZHZ7269eYaDqH6t7Z+lH6eqRoWnGpMngyoyQolW+5pzFGyJZNSfp3or27TsLltrX0RdIz3VB/7+dlCb+CsPhrBGGCLrhw+7ALk8CwQkHlrsq4q0C5Mgr2aFLQNv ssh-key-2026-12-11" > /tmp/erp_key.pub
           echo '{"ocpus": 1, "memoryInGBs": 6}' > /tmp/shape.json
 
-      - name: Launch Ampere A1 Instance
-        uses: oracle-actions/run-oci-cli-command@v1.3.2
-        with:
-          silent: false
-          command: >
-            compute instance launch
-            --no-retry
-            --availability-domain TAOS:AP-HYDERABAD-1-AD-1
-            --compartment-id ocid1.tenancy.oc1..aaaaaaaavzveecmtigq2jznna7b4naaj7h6f66mrez4xfafsg7n55h6suxda
-            --shape VM.Standard.A1.Flex
-            --shape-config file:///tmp/shape.json
-            --image-id ocid1.image.oc1.ap-hyderabad-1.aaaaaaaahanfxvzochplaqwhktvpmxglwbpifqxqyrjtdyipgtcg47gacpva
-            --subnet-id ocid1.subnet.oc1.ap-hyderabad-1.aaaaaaaa6f2clgf7rdavtvkvwofsmwaoj6rs5exrmzor27d4kwmhtdjwsceq
-            --assign-public-ip true
-            --boot-volume-size-in-gbs 100
-            --display-name erp-instance
-            --ssh-authorized-keys-file /tmp/erp_key.pub
+          EXISTING=$(oci compute instance list \
+            --compartment-id "ocid1.tenancy.oc1..aaaaaaaavzveecmtigq2jznna7b4naaj7h6f66mrez4xfafsg7n55h6suxda" \
+            --display-name "erp-instance" \
+            --lifecycle-state RUNNING \
+            --query 'data[0].id' \
+            --raw-output 2>/dev/null)
+
+          if [[ "$EXISTING" == ocid1.instance.* ]]; then
+            echo "SUCCESS! Instance erp-instance already exists: $EXISTING"
+            exit 0
+          fi
+
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            MAX_TRIES=3
+          else
+            MAX_TRIES=10
+          fi
+
+          for ((i=1; i<=MAX_TRIES; i++)); do
+            echo "[$(date -u)] Attempt $i/$MAX_TRIES..."
+            OUT=$(oci compute instance launch \
+              --no-retry \
+              --availability-domain "TAOS:AP-HYDERABAD-1-AD-1" \
+              --compartment-id "ocid1.tenancy.oc1..aaaaaaaavzveecmtigq2jznna7b4naaj7h6f66mrez4xfafsg7n55h6suxda" \
+              --shape "VM.Standard.A1.Flex" \
+              --shape-config file:///tmp/shape.json \
+              --image-id "ocid1.image.oc1.ap-hyderabad-1.aaaaaaaahanfxvzochplaqwhktvpmxglwbpifqxqyrjtdyipgtcg47gacpva" \
+              --subnet-id "ocid1.subnet.oc1.ap-hyderabad-1.aaaaaaaa6f2clgf7rdavtvkvwofsmwaoj6rs5exrmzor27d4kwmhtdjwsceq" \
+              --assign-public-ip true \
+              --boot-volume-size-in-gbs 100 \
+              --display-name "erp-instance" \
+              --ssh-authorized-keys-file "/tmp/erp_key.pub" 2>&1)
+            CODE=$?
+
+            if [ $CODE -eq 0 ]; then
+              echo "SUCCESS! Ampere A1 Instance CREATED!"
+              echo "$OUT"
+              exit 0
+            elif echo "$OUT" | grep -q "LimitExceeded"; then
+              echo "LimitExceeded — check Oracle Console, an Ampere A1 instance may already exist!"
+              echo "$OUT"
+              exit 0
+            elif echo "$OUT" | grep -q "TooManyRequests"; then
+              echo "Rate-limited (TooManyRequests)."
+              [ $i -lt $MAX_TRIES ] && echo "Waiting 120s..." && sleep 120
+            elif echo "$OUT" | grep -qE "Out of host capacity|InternalError"; then
+              echo "Slot full: Out of host capacity."
+              [ $i -lt $MAX_TRIES ] && echo "Waiting 60s..." && sleep 60
+            else
+              echo "Unexpected error:"
+              echo "$OUT"
+              exit 1
+            fi
+          done
+
+          echo "All $MAX_TRIES attempts finished without free capacity."
+          exit 1
