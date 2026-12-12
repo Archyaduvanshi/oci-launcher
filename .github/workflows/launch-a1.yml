@@ -43,48 +43,37 @@ jobs:
             exit 0
           fi
 
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            MAX_TRIES=3
+          echo "[$(date -u)] Launching Ampere A1 (1 OCPU, 6GB RAM)..."
+          OUT=$(oci compute instance launch \
+            --no-retry \
+            --availability-domain "TAOS:AP-HYDERABAD-1-AD-1" \
+            --compartment-id "ocid1.tenancy.oc1..aaaaaaaavzveecmtigq2jznna7b4naaj7h6f66mrez4xfafsg7n55h6suxda" \
+            --shape "VM.Standard.A1.Flex" \
+            --shape-config file:///tmp/shape.json \
+            --image-id "ocid1.image.oc1.ap-hyderabad-1.aaaaaaaahanfxvzochplaqwhktvpmxglwbpifqxqyrjtdyipgtcg47gacpva" \
+            --subnet-id "ocid1.subnet.oc1.ap-hyderabad-1.aaaaaaaa6f2clgf7rdavtvkvwofsmwaoj6rs5exrmzor27d4kwmhtdjwsceq" \
+            --assign-public-ip true \
+            --boot-volume-size-in-gbs 100 \
+            --display-name "erp-instance" \
+            --ssh-authorized-keys-file "/tmp/erp_key.pub" 2>&1)
+          CODE=$?
+
+          if [ $CODE -eq 0 ]; then
+            echo "SUCCESS! Ampere A1 Instance CREATED!"
+            echo "$OUT"
+            exit 0
+          elif echo "$OUT" | grep -q "LimitExceeded"; then
+            echo "LimitExceeded — check Oracle Console, an Ampere A1 instance may already exist!"
+            echo "$OUT"
+            exit 0
+          elif echo "$OUT" | grep -q "TooManyRequests"; then
+            echo "Rate-limited (TooManyRequests). Next scheduled run will retry."
+            exit 1
+          elif echo "$OUT" | grep -qE "Out of host capacity|InternalError"; then
+            echo "Slot full: Out of host capacity."
+            exit 1
           else
-            MAX_TRIES=10
+            echo "Unexpected error:"
+            echo "$OUT"
+            exit 1
           fi
-
-          for ((i=1; i<=MAX_TRIES; i++)); do
-            echo "[$(date -u)] Attempt $i/$MAX_TRIES..."
-            OUT=$(oci compute instance launch \
-              --no-retry \
-              --availability-domain "TAOS:AP-HYDERABAD-1-AD-1" \
-              --compartment-id "ocid1.tenancy.oc1..aaaaaaaavzveecmtigq2jznna7b4naaj7h6f66mrez4xfafsg7n55h6suxda" \
-              --shape "VM.Standard.A1.Flex" \
-              --shape-config file:///tmp/shape.json \
-              --image-id "ocid1.image.oc1.ap-hyderabad-1.aaaaaaaahanfxvzochplaqwhktvpmxglwbpifqxqyrjtdyipgtcg47gacpva" \
-              --subnet-id "ocid1.subnet.oc1.ap-hyderabad-1.aaaaaaaa6f2clgf7rdavtvkvwofsmwaoj6rs5exrmzor27d4kwmhtdjwsceq" \
-              --assign-public-ip true \
-              --boot-volume-size-in-gbs 100 \
-              --display-name "erp-instance" \
-              --ssh-authorized-keys-file "/tmp/erp_key.pub" 2>&1)
-            CODE=$?
-
-            if [ $CODE -eq 0 ]; then
-              echo "SUCCESS! Ampere A1 Instance CREATED!"
-              echo "$OUT"
-              exit 0
-            elif echo "$OUT" | grep -q "LimitExceeded"; then
-              echo "LimitExceeded — check Oracle Console, an Ampere A1 instance may already exist!"
-              echo "$OUT"
-              exit 0
-            elif echo "$OUT" | grep -q "TooManyRequests"; then
-              echo "Rate-limited (TooManyRequests)."
-              [ $i -lt $MAX_TRIES ] && echo "Waiting 120s..." && sleep 120
-            elif echo "$OUT" | grep -qE "Out of host capacity|InternalError"; then
-              echo "Slot full: Out of host capacity."
-              [ $i -lt $MAX_TRIES ] && echo "Waiting 60s..." && sleep 60
-            else
-              echo "Unexpected error:"
-              echo "$OUT"
-              exit 1
-            fi
-          done
-
-          echo "All $MAX_TRIES attempts finished without free capacity."
-          exit 1
