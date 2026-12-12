@@ -1,0 +1,40 @@
+name: Auto Launch Oracle Ampere A1
+
+on:
+  schedule:
+    - cron: '*/15 * * * *' # Har 15 minute me auto-try karega
+  workflow_dispatch:       # Manual "Run workflow" button ke liye
+
+jobs:
+  launch:
+    runs-on: ubuntu-latest
+    env:
+      OCI_CLI_USER: ${{ secrets.OCI_CLI_USER }}
+      OCI_CLI_TENANCY: ocid1.tenancy.oc1..aaaaaaaavzveecmtigq2jznna7b4naaj7h6f66mrez4xfafsg7n55h6suxda
+      OCI_CLI_FINGERPRINT: ${{ secrets.OCI_CLI_FINGERPRINT }}
+      OCI_CLI_KEY_CONTENT: ${{ secrets.OCI_CLI_KEY_CONTENT }}
+      OCI_CLI_REGION: ap-hyderabad-1
+
+    steps:
+      - name: Prepare SSH key and shape config
+        run: |
+          printf '%s\n' "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCVKSMx+2/u33gI1d0eGJTq6jp35dr6MryJF/VTtcvfVwSHfKmaFHh4uThrmh+L9AH26cAIWnE6rBjx+pRKYLA4IiDZHS9fPd03n4M5ptR9MvZ+kTNaUTT2MgiIK/67kculodkVFdJVfe4KMptmv24xVZhuydXNrKmdL54SlAnywNVb7YwzwIAeJADOQnk2bF6/4VqM1Q8gMVQqMMvdU+AB2LNMUZHZ7269eYaDqH6t7Z+lH6eqRoWnGpMngyoyQolW+5pzFGyJZNSfp3or27TsLltrX0RdIz3VB/7+dlCb+CsPhrBGGCLrhw+7ALk8CwQkHlrsq4q0C5Mgr2aFLQNv ssh-key-2026-12-11" > /tmp/erp_key.pub
+          echo '{"ocpus": 1, "memoryInGBs": 6}' > /tmp/shape.json
+
+      - name: Launch Ampere A1 Instance
+        uses: oracle-actions/run-oci-cli-command@v1.3.2
+        with:
+          silent: false
+          command: >
+            compute instance launch
+            --no-retry
+            --availability-domain TAOS:AP-HYDERABAD-1-AD-1
+            --compartment-id ocid1.tenancy.oc1..aaaaaaaavzveecmtigq2jznna7b4naaj7h6f66mrez4xfafsg7n55h6suxda
+            --shape VM.Standard.A1.Flex
+            --shape-config file:///tmp/shape.json
+            --image-id ocid1.image.oc1.ap-hyderabad-1.aaaaaaaahanfxvzochplaqwhktvpmxglwbpifqxqyrjtdyipgtcg47gacpva
+            --subnet-id ocid1.subnet.oc1.ap-hyderabad-1.aaaaaaaa6f2clgf7rdavtvkvwofsmwaoj6rs5exrmzor27d4kwmhtdjwsceq
+            --assign-public-ip true
+            --boot-volume-size-in-gbs 100
+            --display-name erp-instance
+            --ssh-authorized-keys-file /tmp/erp_key.pub
