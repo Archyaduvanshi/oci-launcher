@@ -2,8 +2,8 @@ name: Auto Launch Oracle Ampere A1
 
 on:
   schedule:
-    - cron: '*/15 * * * *' # Har 15 minute me auto-try karega
-  workflow_dispatch:       # Manual "Run workflow" button ke liye
+    - cron: '7,22,37,52 * * * *'
+    workflow_dispatch:       # Manual "Run workflow" button ke liye
 
 jobs:
   launch:
