@@ -5,12 +5,13 @@ on:
     branches:
       - main
   schedule:
-    - cron: '11,41 * * * *'
+    - cron: '*/15 * * * *'
   workflow_dispatch:
 
 jobs:
   launch:
     runs-on: ubuntu-latest
+    timeout-minutes: 27
     env:
       OCI_CLI_USER: ${{ secrets.OCI_CLI_USER }}
       OCI_CLI_TENANCY: ocid1.tenancy.oc1..aaaaaaaavzveecmtigq2jznna7b4naaj7h6f66mrez4xfafsg7n55h6suxda
@@ -24,56 +25,81 @@ jobs:
         with:
           command: iam region list
 
-      - name: Try Launching Ampere A1
+      - name: Try Launching Ampere A1 (25m retry loop)
         run: |
           set +e
           export PATH="$HOME/.local/bin:$PATH"
           printf '%s\n' "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCVKSMx+2/u33gI1d0eGJTq6jp35dr6MryJF/VTtcvfVwSHfKmaFHh4uThrmh+L9AH26cAIWnE6rBjx+pRKYLA4IiDZHS9fPd03n4M5ptR9MvZ+kTNaUTT2MgiIK/67kculodkVFdJVfe4KMptmv24xVZhuydXNrKmdL54SlAnywNVb7YwzwIAeJADOQnk2bF6/4VqM1Q8gMVQqMMvdU+AB2LNMUZHZ7269eYaDqH6t7Z+lH6eqRoWnGpMngyoyQolW+5pzFGyJZNSfp3or27TsLltrX0RdIz3VB/7+dlCb+CsPhrBGGCLrhw+7ALk8CwQkHlrsq4q0C5Mgr2aFLQNv ssh-key-2026-12-11" > /tmp/erp_key.pub
           echo '{"ocpus": 1, "memoryInGBs": 6}' > /tmp/shape.json
 
-          EXISTING=$(oci compute instance list \
-            --compartment-id "ocid1.tenancy.oc1..aaaaaaaavzveecmtigq2jznna7b4naaj7h6f66mrez4xfafsg7n55h6suxda" \
-            --display-name "erp-instance" \
-            --lifecycle-state RUNNING \
-            --query 'data[0].id' \
-            --raw-output 2>/dev/null)
+          DURATION_SECONDS=$((25 * 60))
+          END_TIME=$(($(date +%s) + DURATION_SECONDS))
+          ATTEMPT=0
 
-          if [[ "$EXISTING" == ocid1.instance.* ]]; then
-            echo "SUCCESS! Instance erp-instance already exists: $EXISTING"
-            exit 0
-          fi
+          while true; do
+            NOW=$(date +%s)
+            if [ "$NOW" -ge "$END_TIME" ]; then
+              echo "[$(date -u)] 25-minute window ended without launching an instance."
+              exit 1
+            fi
 
-          echo "[$(date -u)] Launching Ampere A1 (1 OCPU, 6GB RAM)..."
-          OUT=$(oci compute instance launch \
-            --no-retry \
-            --availability-domain "TAOS:AP-HYDERABAD-1-AD-1" \
-            --compartment-id "ocid1.tenancy.oc1..aaaaaaaavzveecmtigq2jznna7b4naaj7h6f66mrez4xfafsg7n55h6suxda" \
-            --shape "VM.Standard.A1.Flex" \
-            --shape-config file:///tmp/shape.json \
-            --image-id "ocid1.image.oc1.ap-hyderabad-1.aaaaaaaahanfxvzochplaqwhktvpmxglwbpifqxqyrjtdyipgtcg47gacpva" \
-            --subnet-id "ocid1.subnet.oc1.ap-hyderabad-1.aaaaaaaa6f2clgf7rdavtvkvwofsmwaoj6rs5exrmzor27d4kwmhtdjwsceq" \
-            --assign-public-ip true \
-            --boot-volume-size-in-gbs 100 \
-            --display-name "erp-instance" \
-            --ssh-authorized-keys-file "/tmp/erp_key.pub" 2>&1)
-          CODE=$?
+            ATTEMPT=$((ATTEMPT + 1))
+            REMAINING=$((END_TIME - NOW))
+            echo "[$(date -u)] Attempt #$ATTEMPT (${REMAINING}s remaining in 25m window)..."
 
-          if [ $CODE -eq 0 ]; then
-            echo "SUCCESS! Ampere A1 Instance CREATED!"
-            echo "$OUT"
-            exit 0
-          elif echo "$OUT" | grep -q "LimitExceeded"; then
-            echo "LimitExceeded — check Oracle Console, an Ampere A1 instance may already exist!"
-            echo "$OUT"
-            exit 0
-          elif echo "$OUT" | grep -q "TooManyRequests"; then
-            echo "Rate-limited (TooManyRequests). Next scheduled run will retry."
-            exit 1
-          elif echo "$OUT" | grep -qE "Out of host capacity|InternalError"; then
-            echo "Slot full: Out of host capacity."
-            exit 1
-          else
-            echo "Unexpected error:"
-            echo "$OUT"
-            exit 1
-          fi
+            EXISTING=$(oci compute instance list \
+              --compartment-id "ocid1.tenancy.oc1..aaaaaaaavzveecmtigq2jznna7b4naaj7h6f66mrez4xfafsg7n55h6suxda" \
+              --display-name "erp-instance" \
+              --lifecycle-state RUNNING \
+              --query 'data[0].id' \
+              --raw-output 2>/dev/null)
+
+            if [[ "$EXISTING" == ocid1.instance.* ]]; then
+              echo "SUCCESS! Instance erp-instance already exists: $EXISTING"
+              exit 0
+            fi
+
+            echo "[$(date -u)] Launching Ampere A1 (1 OCPU, 6GB RAM)..."
+            OUT=$(oci compute instance launch \
+              --no-retry \
+              --availability-domain "TAOS:AP-HYDERABAD-1-AD-1" \
+              --compartment-id "ocid1.tenancy.oc1..aaaaaaaavzveecmtigq2jznna7b4naaj7h6f66mrez4xfafsg7n55h6suxda" \
+              --shape "VM.Standard.A1.Flex" \
+              --shape-config file:///tmp/shape.json \
+              --image-id "ocid1.image.oc1.ap-hyderabad-1.aaaaaaaahanfxvzochplaqwhktvpmxglwbpifqxqyrjtdyipgtcg47gacpva" \
+              --subnet-id "ocid1.subnet.oc1.ap-hyderabad-1.aaaaaaaa6f2clgf7rdavtvkvwofsmwaoj6rs5exrmzor27d4kwmhtdjwsceq" \
+              --assign-public-ip true \
+              --boot-volume-size-in-gbs 100 \
+              --display-name "erp-instance" \
+              --ssh-authorized-keys-file "/tmp/erp_key.pub" 2>&1)
+            CODE=$?
+
+            SLEEP_SECS=60
+            if [ $CODE -eq 0 ]; then
+              echo "SUCCESS! Ampere A1 Instance CREATED!"
+              echo "$OUT"
+              exit 0
+            elif echo "$OUT" | grep -q "LimitExceeded"; then
+              echo "LimitExceeded — check Oracle Console, an Ampere A1 instance may already exist!"
+              echo "$OUT"
+              exit 0
+            elif echo "$OUT" | grep -q "TooManyRequests"; then
+              echo "Rate-limited (TooManyRequests). Backing off 120s before retry..."
+              SLEEP_SECS=120
+            elif echo "$OUT" | grep -qE "Out of host capacity|InternalError"; then
+              echo "Slot full: Out of host capacity. Retrying in 60s..."
+              SLEEP_SECS=60
+            else
+              echo "Unexpected error:"
+              echo "$OUT"
+              exit 1
+            fi
+
+            NOW=$(date +%s)
+            REMAINING=$((END_TIME - NOW))
+            if [ "$REMAINING" -le "$SLEEP_SECS" ]; then
+              echo "[$(date -u)] 25-minute window ended without launching an instance."
+              exit 1
+            fi
+            sleep "$SLEEP_SECS"
+          done
