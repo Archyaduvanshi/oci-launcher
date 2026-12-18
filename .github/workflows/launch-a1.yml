@@ -8,10 +8,14 @@ on:
     - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
 
+concurrency:
+  group: oci-a1-launch
+  cancel-in-progress: false
+
 jobs:
   launch:
     runs-on: ubuntu-latest
-    timeout-minutes: 27
+    timeout-minutes: 18
     env:
       OCI_CLI_USER: ${{ secrets.OCI_CLI_USER }}
       OCI_CLI_TENANCY: ocid1.tenancy.oc1..aaaaaaaavzveecmtigq2jznna7b4naaj7h6f66mrez4xfafsg7n55h6suxda
@@ -25,7 +29,7 @@ jobs:
         with:
           command: iam region list
 
-      - name: Try Launching Ampere A1 (25m retry loop, 2/12 -> 1/6 fallback)
+      - name: Try Launching Ampere A1 (16m retry loop, 2/12 -> 1/6 fallback)
         run: |
           set +e
           export PATH="$HOME/.local/bin:$PATH"
@@ -71,20 +75,20 @@ jobs:
             fi
           }
 
-          DURATION_SECONDS=$((25 * 60))
+          DURATION_SECONDS=$((16 * 60))
           END_TIME=$(($(date +%s) + DURATION_SECONDS))
           ATTEMPT=0
 
           while true; do
             NOW=$(date +%s)
             if [ "$NOW" -ge "$END_TIME" ]; then
-              echo "[$(date -u)] 25-minute window ended without launching an instance."
+              echo "[$(date -u)] 16-minute window ended without launching an instance."
               exit 1
             fi
 
             ATTEMPT=$((ATTEMPT + 1))
             REMAINING=$((END_TIME - NOW))
-            echo "[$(date -u)] Attempt #$ATTEMPT (${REMAINING}s remaining in 25m window)..."
+            echo "[$(date -u)] Attempt #$ATTEMPT (${REMAINING}s remaining in 16m window)..."
 
             EXISTING=$(oci compute instance list \
               --compartment-id "ocid1.tenancy.oc1..aaaaaaaavzveecmtigq2jznna7b4naaj7h6f66mrez4xfafsg7n55h6suxda" \
@@ -107,8 +111,8 @@ jobs:
               SLEEP_SECS=120
             elif [ $STATUS -eq 1 ]; then
               NOW=$(date +%s)
-              if [ "$((END_TIME - NOW))" -gt 3 ]; then
-                sleep 3
+              if [ "$((END_TIME - NOW))" -gt 20 ]; then
+                sleep 20
                 try_launch 1 6
                 STATUS=$?
                 if [ $STATUS -eq 2 ]; then
@@ -124,7 +128,7 @@ jobs:
             NOW=$(date +%s)
             REMAINING=$((END_TIME - NOW))
             if [ "$REMAINING" -le "$SLEEP_SECS" ]; then
-              echo "[$(date -u)] 25-minute window ended without launching an instance."
+              echo "[$(date -u)] 16-minute window ended without launching an instance."
               exit 1
             fi
             sleep "$SLEEP_SECS"
